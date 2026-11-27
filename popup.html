@@ -148,10 +148,14 @@
 
       <!-- Opciones de rango solo para emitidos (el form del SRI consulta un dia a la vez) -->
       <div id="opcionesEmitidos" style="display: none; margin-bottom: 12px;">
-        <div class="radio-group" style="margin-bottom: 6px;">
+        <div class="radio-group" style="margin-bottom: 6px; flex-wrap: wrap; row-gap: 4px;">
           <label class="radio-option">
             <input type="radio" name="rangoEmitidos" value="mes" checked>
             Mes completo
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="rangoEmitidos" value="desde">
+            Desde fecha
           </label>
           <label class="radio-option">
             <input type="radio" name="rangoEmitidos" value="dia">
@@ -159,7 +163,16 @@
           </label>
         </div>
         <input type="date" id="mesEmitidos" class="config-input" style="width: 100%; cursor: pointer; text-align: left; font-family: inherit;" title="Se descargara el mes completo de la fecha elegida">
-        <label class="radio-option" id="todosTiposWrap" style="margin-top: 8px;" title="Recorre el mes una vez por cada tipo: facturas, liquidaciones, notas de credito/debito, guias y retenciones">
+        <!-- Modo "desde fecha": del dia elegido en adelante (puede cruzar meses), hasta ayer o la fecha "hasta" -->
+        <div id="rangoFechasEmitidos" style="display: none; gap: 6px;">
+          <label style="flex: 1; font-size: 11px;">Desde
+            <input type="date" id="desdeEmitidos" class="config-input" style="width: 100%; cursor: pointer; text-align: left; font-family: inherit;" title="Primer dia a consultar">
+          </label>
+          <label style="flex: 1; font-size: 11px;">Hasta
+            <input type="date" id="hastaEmitidos" class="config-input" style="width: 100%; cursor: pointer; text-align: left; font-family: inherit;" title="Ultimo dia a consultar (maximo ayer: el SRI no deja consultar el dia en curso)">
+          </label>
+        </div>
+        <label class="radio-option" id="todosTiposWrap" style="margin-top: 8px;" title="Recorre el rango una vez por cada tipo: facturas, liquidaciones, notas de credito/debito, guias y retenciones">
           <input type="checkbox" id="todosTiposEmitidos">
           Todos los tipos de comprobante
         </label>
@@ -169,9 +182,25 @@
         Descargar TODO
       </button>
 
+      <!-- Recibidos: filtro opcional por fecha de emision (aplica a los dos botones).
+           Filtra lo consultado en pantalla: sirve con dia = "Todos" -->
+      <div id="filtroDesdeRecibidos" style="display: none; align-items: center; gap: 8px; margin: 8px 0;">
+        <label class="radio-option" style="white-space: nowrap;" title="Descarga solo los comprobantes con fecha de emision desde el dia elegido (aplica a Descargar TODO y a Descargar ignorando historial)">
+          <input type="checkbox" id="chkDesdeRecibidos">
+          Solo desde el dia
+        </label>
+        <input type="date" id="desdeRecibidos" class="config-input" disabled style="flex: 1; min-width: 0; cursor: pointer; text-align: left; font-family: inherit;">
+      </div>
+
       <button id="btnDescargarSinHistorial" class="btn btn-secondary">
         Descargar ignorando historial
       </button>
+
+      <!-- Recibidos: al resolver el captcha y consultar, la descarga arranca sola -->
+      <label class="radio-option" id="autoDescargaWrap" style="display: none; margin-top: 8px;" title="Cada vez que consultes en el SRI (resolviendo el captcha), se descarga todo lo consultado con el tipo elegido arriba (XML/PDF/Ambos), sin abrir este popup. Respeta el historial.">
+        <input type="checkbox" id="chkAutoDescarga">
+        Descargar automaticamente al consultar
+      </label>
     </div>
 
     <!-- Lista de documentos (colapsable) -->

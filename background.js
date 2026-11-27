@@ -1262,6 +1262,9 @@ function notificarFinalizacion() {
     : estadoDescarga.detenido
       ? `Detenido: ${estadoDescarga.exitosos} OK, ${estadoDescarga.fallidos} fallidos`
       : `Completado: ${estadoDescarga.exitosos} OK, ${estadoDescarga.fallidos} fallidos`;
+  if (!estadoDescarga.error && estadoDescarga.fueraDeRango > 0) {
+    mensaje += `, ${estadoDescarga.fueraDeRango} anteriores a la fecha elegida`;
+  }
   if (estadoDescarga.avisos?.length) {
     mensaje += `\nAviso: ${estadoDescarga.avisos.join(' ')}`;
   }
@@ -1292,6 +1295,21 @@ function notificarFinalizacion() {
  */
 async function procesarDocumento(tabId, doc, tipoDescarga, pagina, origen = 'recibidos') {
   estadoDescarga.documentoActual++;
+
+  // Filtro "solo desde el dia" (recibidos): saltar lo emitido antes de esa
+  // fecha. No es un omitido por historial ni se registra en el historial.
+  // Si la fecha no se puede leer, se descarga (mejor de mas que de menos)
+  if (estadoDescarga.filtroDesde) {
+    const f = parsearFechaSRI(doc.fechaEmision);
+    const fechaDoc = f ? new Date(Number(f.anio), Number(f.mes) - 1, Number(f.dia)) : null;
+    if (fechaDoc && !Number.isNaN(fechaDoc.getTime()) && fechaDoc < estadoDescarga.filtroDesde) {
+      estadoDescarga.fueraDeRango++;
+      estadoDescarga.tiempoEstimado = calcularTiempoEstimado();
+      actualizarBadge();
+      notificarProgreso();
+      return;
+    }
+  }
 
   // Verificar si ya fue descargado (O(1) con Set)
   if (indiceDescargados.has(doc.claveAcceso)) {
@@ -1517,6 +1535,8 @@ function crearEstadoSesion(tabId, tipoDescarga, origen, extra = {}) {
     error: null,
     avisos: [],
     viaAlternativa: 0,
+    filtroDesde: null,   // Date: "solo desde el dia" (recibidos); null = sin filtro
+    fueraDeRango: 0,     // documentos saltados por filtroDesde
     ...extra
   };
 }
@@ -1593,11 +1613,12 @@ chrome.storage.session?.get('sesionEnCurso').then(({ sesionEnCurso }) => {
  * @param {'xml'|'pdf'|'ambos'} tipoDescarga - Formatos solicitados
  * @param {boolean} [ignorarHistorial=false] - true re-descarga todo (indice de dedup vacio)
  * @param {'recibidos'|'emitidos'} [origen='recibidos'] - Pantalla de origen
+ * @param {Date|null} [desde=null] - Solo comprobantes con fecha de emision desde ese dia
  * @returns {Promise<void>}
  */
-async function descargarTodasLasPaginas(tabId, tipoDescarga, ignorarHistorial = false, origen = 'recibidos') {
+async function descargarTodasLasPaginas(tabId, tipoDescarga, ignorarHistorial = false, origen = 'recibidos', desde = null) {
   // Sincrono (antes de cualquier await): marca la sesion como activa
-  estadoDescarga = crearEstadoSesion(tabId, tipoDescarga, origen);
+  estadoDescarga = crearEstadoSesion(tabId, tipoDescarga, origen, { filtroDesde: desde });
   await prepararSesion(!ignorarHistorial);
 
   const error = await procesarPaginasActuales(tabId, tipoDescarga, origen);
@@ -1818,11 +1839,11 @@ function setearTipoComprobanteEmitidos(tabId, tipo) {
 }
 
 /**
- * Consulta y descarga, dia por dia, los emitidos de un mes para el tipo de
- * comprobante seleccionado en el formulario. El formulario del SRI solo
- * acepta UNA fecha por consulta (no un rango). La iteracion llega solo hasta
- * AYER: el SRI rechaza consultar el dia en curso ("la fecha debe ser menor a
- * la fecha actual").
+ * Consulta y descarga, dia por dia, los emitidos de los dias indicados para
+ * el tipo de comprobante seleccionado en el formulario. El formulario del SRI
+ * solo acepta UNA fecha por consulta (no un rango). Las fechas ya vienen
+ * recortadas a AYER (fechasAConsultar): el SRI rechaza consultar el dia en
+ * curso ("la fecha debe ser menor a la fecha actual").
  *
  * Manejo por dia:
  * - 'vacio' (mensaje "No existen datos"): se salta al siguiente dia.
@@ -1834,28 +1855,23 @@ function setearTipoComprobanteEmitidos(tabId, tipo) {
  * Los fallos que abortan se dejan en estadoDescarga.error.
  * @param {number} tabId - Tab del SRI (debe estar en la pantalla de emitidos)
  * @param {'xml'|'pdf'|'ambos'} tipoDescarga - Formatos solicitados
- * @param {number} anio - Anio del mes a descargar
- * @param {number} mes - Mes 1-12
- * @param {number} totalDias - Dias del mes
+ * @param {Date[]} fechas - Dias a consultar, en orden (ver fechasAConsultar)
  * @returns {Promise<number>} Cantidad de dias consultados
  */
-async function descargarDiasEmitidos(tabId, tipoDescarga, anio, mes, totalDias) {
-  // Iterar desde el dia 1 hasta UN DIA ANTES del actual: consultar el dia
-  // en curso da error en el SRI
-  const hoy = new Date();
-  const inicioHoy = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
+async function descargarDiasEmitidos(tabId, tipoDescarga, fechas) {
   let diasProcesados = 0;
 
-  for (let dia = 1; dia <= totalDias; dia++) {
+  for (let i = 0; i < fechas.length; i++) {
     if (estadoDescarga.detenido) break;
-    if (new Date(anio, mes - 1, dia) >= inicioHoy) break;
+    const fecha = fechas[i];
+
+    const fechaStr = `${String(fecha.getDate()).padStart(2, '0')}/${String(fecha.getMonth() + 1).padStart(2, '0')}/${fecha.getFullYear()}`;
 
     diasProcesados++;
-    estadoDescarga.diaActual = dia;
+    estadoDescarga.diaActual = i + 1;
+    estadoDescarga.fechaActual = fechaStr;
     estadoDescarga.paginaActual = 1;
     notificarProgreso();
-
-    const fechaStr = `${String(dia).padStart(2, '0')}/${String(mes).padStart(2, '0')}/${anio}`;
 
     // La consulta anterior dejo la tabla en su ultima pagina: volver a la 1
     // antes de consultar, si no el SRI rompe la vista (ver la funcion)
@@ -1916,27 +1932,59 @@ async function descargarDiasEmitidos(tabId, tipoDescarga, anio, mes, totalDias) 
 }
 
 /**
- * Descarga los comprobantes emitidos de un mes completo, consultando dia
- * por dia (ver descargarDiasEmitidos). Con todosLosTipos recorre ademas
- * todos los tipos de comprobante del formulario (SRI_CONFIG.TIPOS_EMITIDOS),
- * repitiendo el mes para cada uno; si no, usa el tipo que este seleccionado
- * en la pantalla.
+ * Lista de dias a consultar entre dos fechas (inclusive), recortada a AYER:
+ * consultar el dia en curso (o uno futuro) da error en el SRI.
+ * @param {Date} desde - Primer dia
+ * @param {Date} hasta - Ultimo dia
+ * @returns {Date[]}
+ */
+function fechasAConsultar(desde, hasta) {
+  const hoy = new Date();
+  const ayer = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - 1);
+  const fin = hasta > ayer ? ayer : hasta;
+  const fechas = [];
+  for (let d = new Date(desde.getFullYear(), desde.getMonth(), desde.getDate()); d <= fin;
+       d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) {
+    fechas.push(d);
+  }
+  return fechas;
+}
+
+/**
+ * "aaaa-mm-dd" (input type=date del popup) -> Date local, o null si no es valida
+ * @param {string} iso
+ * @returns {Date|null}
+ */
+function parsearFechaISO(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * Descarga los comprobantes emitidos de un rango de dias (un mes completo o
+ * "desde una fecha" en adelante), consultando dia por dia (ver
+ * descargarDiasEmitidos). Con todosLosTipos recorre ademas todos los tipos
+ * de comprobante del formulario (SRI_CONFIG.TIPOS_EMITIDOS), repitiendo el
+ * rango para cada uno; si no, usa el tipo que este seleccionado en la pantalla.
  * La deduplicacion omite lo ya descargado salvo que ignorarHistorial sea true.
  * @param {number} tabId - Tab del SRI (debe estar en la pantalla de emitidos)
  * @param {'xml'|'pdf'|'ambos'} tipoDescarga - Formatos solicitados
  * @param {boolean} ignorarHistorial - Re-descargar aunque ya exista
- * @param {number} anio - Anio del mes a descargar
- * @param {number} mes - Mes 1-12
+ * @param {Date} desde - Primer dia del rango
+ * @param {Date} hasta - Ultimo dia del rango (se recorta a ayer)
  * @param {boolean} [todosLosTipos=false] - Recorrer todos los tipos de comprobante
  * @returns {Promise<void>}
  */
-async function descargarEmitidosMes(tabId, tipoDescarga, ignorarHistorial, anio, mes, todosLosTipos = false) {
-  const totalDias = new Date(anio, mes, 0).getDate();
+async function descargarEmitidosRango(tabId, tipoDescarga, ignorarHistorial, desde, hasta, todosLosTipos = false) {
+  const fechas = fechasAConsultar(desde, hasta);
   const tipos = todosLosTipos ? Object.keys(SRI_CONFIG.TIPOS_EMITIDOS) : [null];
 
   estadoDescarga = crearEstadoSesion(tabId, tipoDescarga, 'emitidos', {
     diaActual: 0,
-    totalDias: totalDias,
+    fechaActual: null,       // "dd/mm/aaaa" del dia en curso
+    totalDias: fechas.length,
     tipoComprobante: null,   // nombre del tipo en curso (solo con todosLosTipos)
     tipoActual: 0,
     totalTipos: tipos.length
@@ -1966,13 +2014,14 @@ async function descargarEmitidosMes(tabId, tipoDescarga, ignorarHistorial, anio,
       if (cambio === 'cambiado') await delay(800);
     }
 
-    diasProcesados += await descargarDiasEmitidos(tabId, tipoDescarga, anio, mes, totalDias);
+    diasProcesados += await descargarDiasEmitidos(tabId, tipoDescarga, fechas);
   }
 
-  // Caso borde: mes actual y hoy es dia 1: no hay dias anteriores a hoy
-  // que consultar; avisar en vez de terminar en silencio con 0 documentos
+  // Caso borde: mes actual y hoy es dia 1 (o rango que empieza hoy): no hay
+  // dias anteriores a hoy que consultar; avisar en vez de terminar en
+  // silencio con 0 documentos
   if (diasProcesados === 0 && !estadoDescarga.detenido && !estadoDescarga.error) {
-    estadoDescarga.error = 'El mes seleccionado no tiene dias anteriores a hoy para consultar.';
+    estadoDescarga.error = 'El rango seleccionado no tiene dias anteriores a hoy para consultar.';
   }
 
   await finalizarSesion();
@@ -1988,9 +2037,33 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       sendResponse({ status: 'ocupado' });
       return false;
     }
-    descargarTodasLasPaginas(request.tabId, request.tipoDescarga, request.ignorarHistorial || false, request.origen || 'recibidos');
+    // desde ("aaaa-mm-dd", opcional): filtro "solo desde el dia"
+    descargarTodasLasPaginas(request.tabId, request.tipoDescarga, request.ignorarHistorial || false, request.origen || 'recibidos', parsearFechaISO(request.desde));
     sendResponse({ status: 'iniciado' });
     return false;
+  }
+
+  // content.js detecto una consulta nueva de recibidos con la casilla
+  // "Descargar automaticamente al consultar" activa: descargar todo con el
+  // ultimo tipo elegido en el popup, respetando el historial
+  if (request.action === 'autoDescargaRecibidos') {
+    const tabId = sender.tab?.id;
+    if (!tabId) return false;
+    if (estadoDescarga.activo) {
+      sendResponse({ status: 'ocupado' });
+      return false;
+    }
+    chrome.storage.local.get('ultimoTipoDescarga').then(({ ultimoTipoDescarga }) => {
+      // Re-chequear: pudo arrancar otra descarga mientras se leia el storage
+      if (estadoDescarga.activo) {
+        sendResponse({ status: 'ocupado' });
+        return;
+      }
+      const tipo = ['xml', 'pdf', 'ambos'].includes(ultimoTipoDescarga) ? ultimoTipoDescarga : 'xml';
+      descargarTodasLasPaginas(tabId, tipo, false, 'recibidos');
+      sendResponse({ status: 'iniciado', tipoDescarga: tipo });
+    });
+    return true;
   }
 
   if (request.action === 'iniciarDescargaSeleccionados') {
@@ -2008,7 +2081,21 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       sendResponse({ status: 'ocupado' });
       return false;
     }
-    descargarEmitidosMes(request.tabId, request.tipoDescarga, request.ignorarHistorial || false, request.anio, request.mes, request.todosLosTipos === true);
+    // Dos formas: {desde, hasta} ("aaaa-mm-dd", modo "desde fecha") o
+    // {anio, mes} (mes completo)
+    let desde, hasta;
+    if (request.desde) {
+      desde = parsearFechaISO(request.desde);
+      hasta = parsearFechaISO(request.hasta) || new Date();
+    } else {
+      desde = new Date(request.anio, request.mes - 1, 1);
+      hasta = new Date(request.anio, request.mes, 0);
+    }
+    if (!desde || Number.isNaN(desde.getTime())) {
+      sendResponse({ status: 'error', error: 'Fecha invalida' });
+      return false;
+    }
+    descargarEmitidosRango(request.tabId, request.tipoDescarga, request.ignorarHistorial || false, desde, hasta, request.todosLosTipos === true);
     sendResponse({ status: 'iniciado' });
     return false;
   }

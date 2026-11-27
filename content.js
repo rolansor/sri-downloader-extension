@@ -120,4 +120,98 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   return false;
 });
 
+// =====================================================
+// Descarga automatica al consultar (recibidos)
+// =====================================================
+// Con la casilla "Descargar automaticamente al consultar" (popup, clave
+// autoDescargaRecibidos), cuando el usuario resuelve el captcha y aparece
+// una consulta NUEVA en la tabla de recibidos, se pide al background que
+// descargue todo con el ultimo tipo elegido (XML/PDF/Ambos).
+// Una consulta nueva se reconoce por su "firma": claves de la pagina 1 +
+// total de paginas. Asi no se dispara al paginar (a mano o durante la propia
+// descarga) ni al volver a la pagina 1 de la misma consulta. La firma vive en
+// sessionStorage por si la consulta recarga la pagina.
+
+let autoDescargaActiva = false;
+let ultimaFirmaTabla = sessionStorage.getItem('sriAutoDescargaFirma') || null;
+let temporizadorAutoDescarga = null;
+
+/**
+ * Firma de la consulta de recibidos en pantalla, o null si no hay tabla con
+ * comprobantes o el paginador no esta en la pagina 1
+ * @returns {string|null}
+ */
+function firmaConsultaRecibidos() {
+  if (!document.querySelector(SRI_CONFIG.SELECTORES.TABLA_RECIBIDOS)) return null;
+  const datos = obtenerFilasTabla();
+  if (datos.error || datos.origen !== 'recibidos' || datos.documentos.length === 0) return null;
+  const pag = obtenerPaginacion();
+  if (pag.actual !== 1) return null;
+  return `${datos.documentos.map(d => d.claveAcceso).join(',')}|${pag.total}`;
+}
+
+/** Guarda la firma actual como "ya vista" (sin disparar la descarga) */
+function marcarConsultaVista() {
+  const firma = firmaConsultaRecibidos();
+  if (!firma) return;
+  ultimaFirmaTabla = firma;
+  sessionStorage.setItem('sriAutoDescargaFirma', firma);
+}
+
+/**
+ * Aviso flotante breve en la pagina del SRI
+ * @param {string} texto
+ */
+function avisoAutoDescarga(texto) {
+  const previo = document.getElementById('sri-auto-descarga-aviso');
+  if (previo) previo.remove();
+  const div = document.createElement('div');
+  div.id = 'sri-auto-descarga-aviso';
+  div.textContent = texto;
+  div.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:2147483647;background:#1565c0;color:#fff;' +
+    'padding:10px 14px;border-radius:6px;font:13px "Segoe UI",sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.3);max-width:320px;';
+  document.body.appendChild(div);
+  setTimeout(() => div.remove(), 6000);
+}
+
+/** Si hay una consulta nueva en pantalla, pide al background que la descargue */
+function revisarConsultaNueva() {
+  if (!autoDescargaActiva) return;
+  const firma = firmaConsultaRecibidos();
+  if (!firma || firma === ultimaFirmaTabla) return;
+  ultimaFirmaTabla = firma;
+  sessionStorage.setItem('sriAutoDescargaFirma', firma);
+
+  chrome.runtime.sendMessage({ action: 'autoDescargaRecibidos' }, (response) => {
+    if (chrome.runtime.lastError) return;
+    if (response?.status === 'iniciado') {
+      avisoAutoDescarga(`Descarga automatica iniciada (${response.tipoDescarga.toUpperCase()}). Puedes seguir el progreso en el icono de la extension.`);
+    } else if (response?.status === 'ocupado') {
+      avisoAutoDescarga('Ya hay una descarga en curso: esta consulta no se descargo automaticamente.');
+    }
+  });
+}
+
+// Las respuestas del SRI re-renderizan la tabla por AJAX: esperar a que el
+// DOM se asiente antes de mirar (debounce)
+new MutationObserver(() => {
+  if (!autoDescargaActiva) return;
+  clearTimeout(temporizadorAutoDescarga);
+  temporizadorAutoDescarga = setTimeout(revisarConsultaNueva, 800);
+}).observe(document.body, { childList: true, subtree: true });
+
+chrome.storage.local.get('autoDescargaRecibidos').then(({ autoDescargaRecibidos }) => {
+  autoDescargaActiva = autoDescargaRecibidos === true;
+  // Al cargar la pagina: si la consulta recargo la pagina, la tabla ya esta aqui
+  if (autoDescargaActiva) revisarConsultaNueva();
+}).catch(() => {});
+
+chrome.storage.onChanged.addListener((cambios, area) => {
+  if (area !== 'local' || !cambios.autoDescargaRecibidos) return;
+  autoDescargaActiva = cambios.autoDescargaRecibidos.newValue === true;
+  // Al activarla, lo que ya esta en pantalla NO se descarga: solo las
+  // consultas siguientes
+  if (autoDescargaActiva) marcarConsultaVista();
+});
+
 } // Fin del bloque if (!window.SRI_DOWNLOADER_LOADED)

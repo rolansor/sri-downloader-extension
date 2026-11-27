@@ -11,8 +11,10 @@ Características principales:
 
 - Descarga masiva: Descarga todos los comprobantes de todas las páginas con un solo clic.
 - Comprobantes emitidos: Descarga el RIDE (PDF) y el XML autorizado de tus propios comprobantes. El XML se obtiene directamente del web service oficial de autorización del SRI usando la clave de acceso.
-- Descarga por día o mes completo: En emitidos, elige entre el día consultado o el mes completo — la extensión consulta día por día automáticamente, saltando los días sin comprobantes.
-- Todos los tipos de comprobante: En el mes completo de emitidos puedes descargar de una sola vez facturas, liquidaciones de compra, notas de crédito, notas de débito, guías de remisión y retenciones.
+- Descarga por día, mes completo o desde una fecha: En emitidos, elige el día consultado, el mes completo o un rango desde/hasta que puede abarcar varios meses — la extensión consulta día por día automáticamente, saltando los días sin comprobantes.
+- Solo desde el día: En recibidos, descarga únicamente los comprobantes emitidos a partir de la fecha que elijas, también al re-descargar ignorando el historial.
+- Descarga automática al consultar: En recibidos, activa la casilla y cada vez que consultes en el portal la descarga empieza sola con el formato que elegiste, sin abrir la ventana de la extensión.
+- Todos los tipos de comprobante: En el mes completo (o desde una fecha) de emitidos puedes descargar de una sola vez facturas, liquidaciones de compra, notas de crédito, notas de débito, guías de remisión y retenciones.
 - Consulta automática: Al navegar a emitidos desde el menú, la extensión ejecuta la consulta por ti; no necesitas llenar el formulario.
 - Formatos: Elige entre XML, PDF o ambos (recuerda tu última selección).
 - Asistente de devolución de IVA: En las pantallas de devolución de IVA para adultos mayores y personas con discapacidad, la extensión marca cada factura, rellena el IVA solicitado y asigna el tipo de gasto (salud, alimentación, vivienda, vestimenta, educación) según el comercio. El modo automático recorre todas las páginas y solo procesa la solicitud si todas las facturas quedaron completas. Se maneja desde la ventana de la extensión, sin paneles que tapen la página, y sigue trabajando aunque la cierres.
@@ -40,7 +42,7 @@ Cómo usar:
 2. Haz clic en el ícono de la extensión
 3. Presiona "Descargar recibidos" o "Descargar emitidos" y elige el tipo de comprobante — la extensión navega y deja la consulta lista
 4. Selecciona el tipo de descarga (XML, PDF o Ambos)
-5. En emitidos, elige el rango: Mes completo (por defecto) o Día consultado, y si quieres todos los tipos de comprobante
+5. En emitidos, elige el rango: Mes completo (por defecto), Desde fecha o Día consultado, y si quieres todos los tipos de comprobante. En recibidos puedes marcar "Solo desde el día" o la descarga automática al consultar
 6. Presiona "Descargar TODO"
 7. Opcionalmente, configura la organización de archivos para ordenar tus descargas en carpetas
 

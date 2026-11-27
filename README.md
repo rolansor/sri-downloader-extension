@@ -9,9 +9,9 @@ tanto comprobantes **recibidos** como **emitidos**.
 - **PDF + XML**: El RIDE se descarga con una peticion directa a la pagina (el envio
   del formulario del SRI responde 503 en emitidos); el XML (que el SRI no ofrece
   como link) se obtiene del web service publico de autorizacion usando la clave de acceso
-- **Descarga por dia o mes completo**: El formulario del SRI consulta un solo dia;
-  en modo mes la extension itera dia por dia automaticamente (hasta un dia antes
-  del actual), saltando los dias sin comprobantes. Antes de cada consulta vuelve a
+- **Descarga por dia, mes completo o desde una fecha**: El formulario del SRI consulta un solo dia;
+  en modo mes (o "Desde fecha", con un rango desde/hasta que puede cruzar meses) la
+  extension itera dia por dia automaticamente (hasta un dia antes del actual), saltando los dias sin comprobantes. Antes de cada consulta vuelve a
   la pagina 1 de la tabla y detecta los errores del servidor al instante (sin esto
   el SRI rompe la sesion de consulta y solo se descargaba el primer dia)
 - **Consulta automatica**: Al navegar a emitidos desde el menu, consulta sola
@@ -33,6 +33,8 @@ tanto comprobantes **recibidos** como **emitidos**.
 - **Deduplicacion**: Omite documentos ya descargados (distingue XML y PDF por separado)
 - **Todos los tipos (emitidos)**: En el mes completo puede recorrer todos los tipos de comprobante en una sola pasada
 - **Cambio de pagina verificado**: Si el SRI no llega a mostrar la pagina siguiente se reintenta y, si no responde, se aborta con aviso (nunca se saltan paginas en silencio)
+- **Solo desde el dia (recibidos)**: Casilla con fecha entre "Descargar TODO" y "Descargar ignorando historial": descarga solo lo emitido desde ese dia (consultando con dia = "Todos")
+- **Descarga automatica al consultar (recibidos)**: Con la casilla activa, cada vez que resuelves el captcha y consultas, la descarga arranca sola con el ultimo tipo elegido (XML/PDF/Ambos), sin abrir el popup
 - **Metodo alternativo en recibidos**: Si un archivo no baja por el metodo normal se intenta por fetch y se avisa al terminar
 
 ### Accesos directos SRI
@@ -114,10 +116,12 @@ tanto comprobantes **recibidos** como **emitidos**.
    la extension navega y deja la consulta lista
 4. Selecciona el tipo de descarga (XML, PDF o Ambos)
 5. En emitidos elige el rango: **Mes completo** (por defecto, itera dia por dia el mes
-   de la fecha elegida en el selector) o **Dia consultado**
+   de la fecha elegida en el selector), **Desde fecha** (rango desde/hasta) o **Dia consultado**
 6. Opciones:
    - **Descargar TODO**: Descarga todo lo consultado (o todo el mes en emitidos)
+   - **Solo desde el dia** (recibidos): Limita los dos botones a lo emitido desde esa fecha
    - **Descargar ignorando historial**: Re-descarga todo sin verificar duplicados
+   - **Descargar automaticamente al consultar** (recibidos): Cada consulta nueva se descarga sola
    - **Descargar seleccionados (esta pagina)**: Solo los documentos marcados en la lista desplegable
 7. Puedes cerrar el popup; la descarga continua en segundo plano (el boton
    "Detener Descarga" cancela en cualquier momento)

@@ -5,7 +5,7 @@ Extension de Chrome (Manifest V3) para descargar documentos XML/PDF del SRI Ecua
 tanto comprobantes RECIBIDOS como EMITIDOS. Organiza archivos en carpetas
 configurables, ofrece accesos directos al portal SRI e incluye un asistente
 para la devolucion de IVA (adultos mayores / personas con discapacidad).
-Version: 1.7.5 | Dominio: `srienlinea.sri.gob.ec` (+ WS `cel.sri.gob.ec`)
+Version: 1.8.0 | Dominio: `srienlinea.sri.gob.ec` (+ WS `cel.sri.gob.ec`)
 
 ## Estructura de archivos
 ```
@@ -104,7 +104,9 @@ sri-downloader-extension/
   listener decide la ruta final
 - El formulario consulta UN SOLO DIA (sin rango ni "Todos"):
   - Modo dia: descarga lo consultado en pantalla (flujo normal de paginas)
-  - Modo mes (`descargarEmitidosMes`): itera del dia 1 hasta UN DIA ANTES de hoy
+  - Modo mes y modo "desde fecha" (`descargarEmitidosRango`): `fechasAConsultar(desde, hasta)`
+    arma la lista de dias (mes completo, o desde/hasta cruzando meses) recortada a UN DIA ANTES de hoy.
+    El modo "desde fecha" (v1.8.0) esta PENDIENTE de probar en vivo
     (consultar el dia actual da error), seteando fecha + click Consultar
     (`frmPrincipal:btnConsultar`) por cada dia
 - **Antes de consultar cada dia hay que estar en la pagina 1 de la tabla**
@@ -137,9 +139,28 @@ sri-downloader-extension/
   el registro del historial/CSV y genera un aviso al terminar (no verificado en
   vivo contra el SRI: el aviso pide revisar que el archivo abra)
 
+### Recibidos: filtro "Solo desde el dia" (v1.8.0, PENDIENTE de probar en vivo)
+- Casilla + fecha entre "Descargar TODO" y "Descargar ignorando historial" (solo
+  recibidos; aplica a ambos botones). Viaja como `desde` ("aaaa-mm-dd") en
+  `iniciarDescargaTotal` -> `estadoDescarga.filtroDesde`. `procesarDocumento`
+  salta lo emitido antes de esa fecha (contador `fueraDeRango`, no va al
+  historial). Filtra la consulta en pantalla: tiene sentido con dia = "Todos"
+  (no hay consulta por dia en recibidos por el captcha)
+
+### Recibidos: descarga automatica al consultar (v1.8.0, PENDIENTE de probar en vivo)
+- Casilla "Descargar automaticamente al consultar" (popup, `autoDescargaRecibidos`).
+  content.js observa el DOM (MutationObserver + debounce 800 ms) y, ante una
+  consulta NUEVA de recibidos, envia `autoDescargaRecibidos`; el background
+  descarga todo con `ultimoTipoDescarga` respetando el historial (sin filtro
+  de fecha). Consulta nueva = firma distinta (claves de la pagina 1 + total de
+  paginas, en `sessionStorage.sriAutoDescargaFirma`): no se dispara al paginar
+  ni durante la propia descarga. Al activar la casilla, lo que ya esta en
+  pantalla se marca como visto (no se descarga). El usuario sigue resolviendo
+  el captcha: esto solo ahorra abrir el popup
+
 ### Emitidos: todos los tipos de comprobante
-- Casilla "Todos los tipos de comprobante" (solo modo mes; preferencia
-  `emitidosTodosLosTipos`). `descargarEmitidosMes(..., todosLosTipos)` recorre
+- Casilla "Todos los tipos de comprobante" (modo mes y desde fecha; preferencia
+  `emitidosTodosLosTipos`). `descargarEmitidosRango(..., todosLosTipos)` recorre
   `SRI_CONFIG.TIPOS_EMITIDOS`: por cada tipo setea el select
   (`setearTipoComprobanteEmitidos`) y repite el mes con `descargarDiasEmitidos`.
   Un tipo que el select no ofrece se salta. Progreso: `tipoComprobante`,
@@ -300,9 +321,9 @@ sri-downloader-extension/
 ### Popup -> Background
 | Mensaje | Descripcion | Payload |
 |---------|-------------|---------|
-| `iniciarDescargaTotal` | Inicia descarga de todas las paginas | `{tabId, tipoDescarga, ignorarHistorial, origen}` |
+| `iniciarDescargaTotal` | Inicia descarga de todas las paginas | `{tabId, tipoDescarga, ignorarHistorial, origen, desde?}` |
 | `iniciarDescargaSeleccionados` | Descarga seleccionados de la pagina actual (sin dedup) | `{tabId, tipoDescarga, claves[], origen}` |
-| `iniciarDescargaEmitidosMes` | Descarga emitidos de un mes, consultando dia por dia (y por tipo si `todosLosTipos`) | `{tabId, tipoDescarga, ignorarHistorial, anio, mes, todosLosTipos}` |
+| `iniciarDescargaEmitidosMes` | Descarga emitidos de un mes o de un rango desde/hasta ("aaaa-mm-dd"), consultando dia por dia (y por tipo si `todosLosTipos`) | `{tabId, tipoDescarga, ignorarHistorial, anio, mes \| desde, hasta, todosLosTipos}` |
 | `navegarAEmitidos` | Navega al menu de consultas, hace click en emitidos y auto-consulta | `{tabId, url, tipoComprobante}` |
 | `detenerDescarga` | Detiene descarga en progreso | - |
 | `obtenerEstado` | Obtiene estado actual | - |
@@ -330,6 +351,7 @@ acciones ajenas pisaria la respuesta del otro content script.
 ### Content Script -> Background
 | Mensaje | Descripcion |
 |---------|-------------|
+| `autoDescargaRecibidos` | content.js detecto una consulta nueva de recibidos con la descarga automatica activa; responde `{status, tipoDescarga}` |
 | `ivaAbrirPopup` | iva.js pide abrir el popup sobre su pestana (pantalla de periodos o periodo pendiente encontrado) |
 
 ### Background -> Popup

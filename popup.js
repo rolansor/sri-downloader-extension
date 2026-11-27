@@ -60,6 +60,17 @@ const opcionesEmitidos = document.getElementById('opcionesEmitidos');
 /** Input type=date para la descarga mensual de emitidos: se descarga el MES
  *  completo de la fecha elegida (el dia solo sirve para abrir el datepicker) */
 const mesEmitidos = document.getElementById('mesEmitidos');
+/** Modo "desde fecha" de emitidos: contenedor e inputs desde/hasta (hasta = ayer por defecto) */
+const rangoFechasEmitidos = document.getElementById('rangoFechasEmitidos');
+const desdeEmitidos = document.getElementById('desdeEmitidos');
+const hastaEmitidos = document.getElementById('hastaEmitidos');
+/** Recibidos: filtro "solo desde el dia" (contenedor, checkbox e input de fecha) */
+const filtroDesdeRecibidos = document.getElementById('filtroDesdeRecibidos');
+const chkDesdeRecibidos = document.getElementById('chkDesdeRecibidos');
+const desdeRecibidos = document.getElementById('desdeRecibidos');
+/** Recibidos: casilla "Descargar automaticamente al consultar" (ver content.js) */
+const autoDescargaWrap = document.getElementById('autoDescargaWrap');
+const chkAutoDescarga = document.getElementById('chkAutoDescarga');
 /** Checkbox "Todos los tipos de comprobante" del modo mes de emitidos y su contenedor */
 const todosTiposEmitidos = document.getElementById('todosTiposEmitidos');
 const todosTiposWrap = document.getElementById('todosTiposWrap');
@@ -257,11 +268,16 @@ function actualizarUIEstado(estado, enVivo = false) {
     let textoProgreso = '';
     // Modo mes con "todos los tipos": tipo de comprobante en curso
     if (estado.tipoComprobante) textoProgreso += `${estado.tipoComprobante} (${estado.tipoActual}/${estado.totalTipos}) - `;
-    if (estado.totalDias) textoProgreso += `Dia ${estado.diaActual}/${estado.totalDias} - `;
+    if (estado.totalDias) {
+      textoProgreso += estado.fechaActual
+        ? `${estado.fechaActual} (dia ${estado.diaActual}/${estado.totalDias}) - `
+        : `Dia ${estado.diaActual}/${estado.totalDias} - `;
+    }
     textoProgreso += `Pag ${estado.paginaActual}/${estado.totalPaginas} - `;
     textoProgreso += `${estado.exitosos} OK`;
     if (estado.fallidos > 0) textoProgreso += `, ${estado.fallidos} fallidos`;
     if (estado.omitidos > 0) textoProgreso += `, ${estado.omitidos} omitidos`;
+    if (estado.fueraDeRango > 0) textoProgreso += `, ${estado.fueraDeRango} anteriores a la fecha`;
     if (estado.viaAlternativa > 0) textoProgreso += `, ${estado.viaAlternativa} por metodo alternativo`;
 
     // Agregar estimacion de tiempo restante si esta disponible
@@ -275,7 +291,7 @@ function actualizarUIEstado(estado, enVivo = false) {
     controlesDescarga.style.display = 'block';
 
     // Solo mostrar resultado si hubo actividad previa
-    if (estado.exitosos > 0 || estado.fallidos > 0 || estado.omitidos > 0) {
+    if (estado.exitosos > 0 || estado.fallidos > 0 || estado.omitidos > 0 || estado.fueraDeRango > 0) {
       progressFill.style.width = '100%';
 
       // Construir mensaje de resultado final
@@ -283,11 +299,15 @@ function actualizarUIEstado(estado, enVivo = false) {
       mensaje += `${estado.exitosos} OK`;
       if (estado.fallidos > 0) mensaje += `, ${estado.fallidos} fallidos`;
       if (estado.omitidos > 0) mensaje += `, ${estado.omitidos} omitidos`;
+      if (estado.fueraDeRango > 0) mensaje += `, ${estado.fueraDeRango} anteriores a la fecha elegida`;
 
       progressText.textContent = mensaje;
 
-      // Caso especial: todos los documentos ya estaban descargados
-      if (estado.exitosos === 0 && estado.fallidos === 0 && estado.omitidos > 0) {
+      // Caso especial: el filtro "solo desde el dia" dejo fuera todo
+      if (estado.exitosos === 0 && estado.fallidos === 0 && estado.omitidos === 0 && estado.fueraDeRango > 0) {
+        mostrarEstado(`Los ${estado.fueraDeRango} comprobantes de la consulta son anteriores a la fecha elegida: no se descargo nada.`, 'info');
+      } else if (estado.exitosos === 0 && estado.fallidos === 0 && estado.omitidos > 0) {
+        // Caso especial: todos los documentos ya estaban descargados
         mostrarEstado(`Los ${estado.omitidos} documentos ya fueron descargados previamente. Usa "Descargar ignorando historial" para forzar la re-descarga.`, 'info');
       } else if (estado.fallidos === 0 && estado.exitosos > 0) {
         mostrarEstado(mensaje, 'success');
@@ -451,14 +471,34 @@ async function cargarDocumentos() {
 
       // Mostrar opciones dia/mes solo cuando estamos en emitidos
       opcionesEmitidos.style.display = origenDetectado === 'emitidos' ? 'block' : 'none';
+
+      // Recibidos: filtro "solo desde el dia". Por defecto el dia 1 del mes
+      // del primer comprobante en pantalla (o del mes actual)
+      filtroDesdeRecibidos.style.display = origenDetectado === 'emitidos' ? 'none' : 'flex';
+      autoDescargaWrap.style.display = origenDetectado === 'emitidos' ? 'none' : 'flex';
+      if (origenDetectado !== 'emitidos') {
+        desdeRecibidos.max = fechaISO(new Date());
+        if (!desdeRecibidos.value) {
+          const m = /^\d{2}\/(\d{2})\/(\d{4})/.exec(documentos[0]?.fecha || '');
+          const hoy = new Date();
+          desdeRecibidos.value = m ? `${m[2]}-${m[1]}-01` : `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-01`;
+        }
+      }
       if (origenDetectado === 'emitidos') {
         const hoy = new Date();
         // No permitir fechas futuras
-        mesEmitidos.max = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`;
+        mesEmitidos.max = fechaISO(hoy);
         if (!mesEmitidos.value) {
           // Primer dia del mes actual; el mes a descargar es el de la fecha elegida
           mesEmitidos.value = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-01`;
         }
+        // Modo "desde fecha": el ultimo dia consultable es AYER (el SRI
+        // rechaza el dia en curso)
+        const ayer = fechaISO(new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - 1));
+        desdeEmitidos.max = ayer;
+        hastaEmitidos.max = ayer;
+        if (!hastaEmitidos.value) hastaEmitidos.value = ayer;
+        if (!desdeEmitidos.value) desdeEmitidos.value = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-01`;
         // Sincronizar visibilidad del selector de mes con el radio actual
         // (mes viene marcado por defecto en el HTML)
         actualizarOpcionesMes();
@@ -999,22 +1039,44 @@ function restaurarUIDescarga() {
 }
 
 /**
- * Lee el rango elegido para emitidos: 'dia' (lo consultado en pantalla)
- * o 'mes' (iterar dia por dia todo el mes elegido)
- * @returns {'dia'|'mes'}
+ * Fecha local en formato "aaaa-mm-dd" (el de los input type=date)
+ * @param {Date} d
+ * @returns {string}
+ */
+function fechaISO(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * "aaaa-mm-dd" -> "dd/mm/aaaa" (para los textos del modal)
+ * @param {string} iso
+ * @returns {string}
+ */
+function fechaTexto(iso) {
+  const [a, m, d] = iso.split('-');
+  return `${d}/${m}/${a}`;
+}
+
+/**
+ * Lee el rango elegido para emitidos: 'dia' (lo consultado en pantalla),
+ * 'mes' (iterar dia por dia todo el mes elegido) o 'desde' (iterar dia por
+ * dia desde una fecha hasta otra, cruzando meses si hace falta)
+ * @returns {'dia'|'mes'|'desde'}
  */
 function getRangoEmitidos() {
   return document.querySelector('input[name="rangoEmitidos"]:checked')?.value || 'dia';
 }
 
 /**
- * Muestra las opciones propias del modo mes de emitidos (selector de mes y
- * "todos los tipos de comprobante") solo cuando ese modo esta elegido.
+ * Muestra las opciones propias de cada modo de emitidos: selector de mes
+ * (modo mes), desde/hasta (modo desde fecha) y "todos los tipos de
+ * comprobante" (ambos modos que consultan solos).
  */
 function actualizarOpcionesMes() {
-  const esMes = getRangoEmitidos() === 'mes';
-  mesEmitidos.style.display = esMes ? 'block' : 'none';
-  todosTiposWrap.style.display = esMes ? 'flex' : 'none';
+  const rango = getRangoEmitidos();
+  mesEmitidos.style.display = rango === 'mes' ? 'block' : 'none';
+  rangoFechasEmitidos.style.display = rango === 'desde' ? 'flex' : 'none';
+  todosTiposWrap.style.display = rango === 'dia' ? 'none' : 'flex';
 }
 
 /**
@@ -1030,11 +1092,38 @@ async function iniciarDescarga(ignorarHistorial = false) {
   const tipoDescarga = getTipoDescarga();
   const tipoTexto = tipoDescarga === 'ambos' ? 'XML + PDF' : tipoDescarga.toUpperCase();
   const esMes = origenDetectado === 'emitidos' && getRangoEmitidos() === 'mes';
+  const esDesde = origenDetectado === 'emitidos' && getRangoEmitidos() === 'desde';
 
   let mensaje;
   let payload;
 
-  if (esMes) {
+  if (esDesde) {
+    const desde = desdeEmitidos.value;
+    const hasta = hastaEmitidos.value || hastaEmitidos.max;
+    if (!desde) {
+      mostrarEstado('Selecciona la fecha desde la que se descargara', 'info');
+      return;
+    }
+    if (hasta < desde) {
+      mostrarEstado('La fecha "hasta" no puede ser anterior a "desde"', 'info');
+      return;
+    }
+    if (desde > desdeEmitidos.max) {
+      mostrarEstado('El SRI solo permite consultar hasta ayer', 'info');
+      return;
+    }
+    const dias = Math.round((new Date(`${hasta}T00:00`) - new Date(`${desde}T00:00`)) / 86400000) + 1;
+    const todosLosTipos = todosTiposEmitidos.checked;
+    mensaje = `Se descargaran los comprobantes emitidos (${tipoTexto}) desde el ${fechaTexto(desde)} hasta el ${fechaTexto(hasta)} (${dias} dia(s)), consultando dia por dia.` +
+      (todosLosTipos
+        ? '\n\nTODOS los tipos de comprobante: se recorre el rango una vez por cada tipo (facturas, liquidaciones, notas de credito/debito, guias y retenciones).'
+        : '\n\nSolo el tipo de comprobante seleccionado en la pantalla del SRI.') +
+      (ignorarHistorial
+        ? '\n\nIGNORANDO el historial: se re-descargara todo aunque ya exista.'
+        : '\n\nDocumentos ya descargados se omitiran automaticamente.') +
+      '\n\n¿Continuar?';
+    payload = { action: 'iniciarDescargaEmitidosMes', tipoDescarga, ignorarHistorial, desde, hasta, todosLosTipos };
+  } else if (esMes) {
     const mesValor = mesEmitidos.value; // formato "aaaa-mm-dd" (date input)
     if (!mesValor) {
       mostrarEstado('Selecciona una fecha del mes a descargar', 'info');
@@ -1059,10 +1148,20 @@ async function iniciarDescarga(ignorarHistorial = false) {
       return;
     }
     const estimado = documentos.length * paginacion.total;
+    // Filtro "solo desde el dia" (solo recibidos)
+    const desde = origenDetectado !== 'emitidos' && chkDesdeRecibidos.checked ? desdeRecibidos.value : '';
+    if (origenDetectado !== 'emitidos' && chkDesdeRecibidos.checked && !desde) {
+      mostrarEstado('Selecciona el dia desde el que se descargara', 'info');
+      return;
+    }
+    const cantidad = desde ? `hasta ${estimado}` : `aprox. ${estimado}`;
+    const textoDesde = desde
+      ? `\n\nSolo los comprobantes con fecha de emision DESDE el ${fechaTexto(desde)}: se recorren todas las paginas y se saltan los anteriores (consulta con dia = "Todos" para que el filtro tenga sentido).`
+      : '';
     mensaje = ignorarHistorial
-      ? `Se descargaran aprox. ${estimado} comprobantes ${origenDetectado} (${tipoTexto}) de ${paginacion.total} pagina(s) IGNORANDO el historial.\n\nTodos los documentos se descargaran aunque ya existan.\n\n¿Continuar?`
-      : `Se descargaran aprox. ${estimado} comprobantes ${origenDetectado} (${tipoTexto}) de ${paginacion.total} pagina(s).\n\nDocumentos ya descargados se omitiran automaticamente.\n\n¿Continuar?`;
-    payload = { action: 'iniciarDescargaTotal', tipoDescarga, ignorarHistorial, origen: origenDetectado };
+      ? `Se descargaran ${cantidad} comprobantes ${origenDetectado} (${tipoTexto}) de ${paginacion.total} pagina(s) IGNORANDO el historial.${textoDesde}\n\nTodos los documentos se descargaran aunque ya existan.\n\n¿Continuar?`
+      : `Se descargaran ${cantidad} comprobantes ${origenDetectado} (${tipoTexto}) de ${paginacion.total} pagina(s).${textoDesde}\n\nDocumentos ya descargados se omitiran automaticamente.\n\n¿Continuar?`;
+    payload = { action: 'iniciarDescargaTotal', tipoDescarga, ignorarHistorial, origen: origenDetectado, desde };
   }
 
   const aceptado = await mostrarModal(mensaje);
@@ -1187,12 +1286,27 @@ todosTiposEmitidos.addEventListener('change', () => {
 });
 
 /** Abrir el datepicker al hacer click en cualquier parte del input de fecha */
-mesEmitidos.addEventListener('click', () => {
-  try {
-    mesEmitidos.showPicker();
-  } catch (e) {
-    // showPicker requiere gesto del usuario; el click lo es, pero por si acaso
+/** Recibidos: descarga automatica al consultar (la lee content.js del storage) */
+chkAutoDescarga.addEventListener('change', () => {
+  chrome.storage.local.set({ autoDescargaRecibidos: chkAutoDescarga.checked });
+  if (chkAutoDescarga.checked) {
+    mostrarEstado(`Listo: cada consulta nueva se descargara sola como ${getTipoDescarga().toUpperCase()}. Lo que ya esta en pantalla no se descarga automaticamente.`, 'info');
   }
+});
+
+/** Recibidos: el input de fecha solo se usa con "Solo desde el dia" marcado */
+chkDesdeRecibidos.addEventListener('change', () => {
+  desdeRecibidos.disabled = !chkDesdeRecibidos.checked;
+});
+
+[mesEmitidos, desdeEmitidos, hastaEmitidos, desdeRecibidos].forEach(input => {
+  input.addEventListener('click', () => {
+    try {
+      input.showPicker();
+    } catch (e) {
+      // showPicker requiere gesto del usuario; el click lo es, pero por si acaso
+    }
+  });
 });
 /** Boton "Descargar ignorando historial": inicia descarga forzada */
 btnDescargarSinHistorial.addEventListener('click', iniciarDescargaSinHistorial);
@@ -1947,7 +2061,8 @@ document.querySelectorAll('input[name="formatoNombre"]').forEach(radio => {
  * en su ultima sesion, leyendo el valor guardado en chrome.storage.local.
  */
 async function restaurarTipoDescarga() {
-  const data = await chrome.storage.local.get(['ultimoTipoDescarga', 'emitidosTodosLosTipos']);
+  const data = await chrome.storage.local.get(['ultimoTipoDescarga', 'emitidosTodosLosTipos', 'autoDescargaRecibidos']);
+  chkAutoDescarga.checked = data.autoDescargaRecibidos === true;
   if (data.ultimoTipoDescarga) {
     const radio = document.querySelector(`input[name="tipoDescarga"][value="${data.ultimoTipoDescarga}"]`);
     if (radio) radio.checked = true;
