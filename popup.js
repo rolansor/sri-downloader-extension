@@ -266,6 +266,8 @@ function actualizarUIEstado(estado, enVivo = false) {
 
     // Construir texto de progreso con dia (modo mes), pagina, exitosos, fallidos y omitidos
     let textoProgreso = '';
+    // Repaso automatico al final de la sesion: solo los que fallaron
+    if (estado.repasando > 0) textoProgreso += `Repaso de ${estado.repasando} fallido(s) - `;
     // Modo mes con "todos los tipos": tipo de comprobante en curso
     if (estado.tipoComprobante) textoProgreso += `${estado.tipoComprobante} (${estado.tipoActual}/${estado.totalTipos}) - `;
     if (estado.totalDias) {

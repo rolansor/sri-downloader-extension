@@ -647,7 +647,14 @@ async function consultarXmlAutorizado(claveAcceso) {
 
   // Verificar estado AUTORIZADO. Sin <estado> el WS no encontro el comprobante
   const estado = (txt.match(/<estado>([^<]*)<\/estado>/) || [])[1];
-  if (estado !== 'AUTORIZADO') return { noAutorizado: true, estado: estado || 'NO ENCONTRADO' };
+  if (estado !== 'AUTORIZADO') {
+    // El WS solo valida claves recientes (verificado en vivo 2026-12-14: acepta
+    // desde el 01/10/2026, es decir el mes en curso y los dos anteriores). Para
+    // las mas antiguas responde RECHAZADA, identificador 80, "la fecha de
+    // emision esta fuera del rango permitido", exista o no el comprobante.
+    const fueraDeRango = estado === 'RECHAZADA' && /fuera del rango permitido/i.test(txt);
+    return { noAutorizado: true, estado: estado || 'NO ENCONTRADO', fueraDeRango };
+  }
 
   // Extraer el comprobante (viene escapado, puede o no estar en CDATA)
   const m = txt.match(/<comprobante>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/comprobante>/);
@@ -661,39 +668,255 @@ async function consultarXmlAutorizado(claveAcceso) {
   };
 }
 
+// Texto del error cuando el WS rechaza la clave por antiguedad (ver
+// consultarXmlAutorizado). Va al historial/CSV del documento.
+const ERROR_XML_FUERA_DE_RANGO = 'XML no disponible: el web service del SRI solo entrega comprobantes de los ultimos meses (este es anterior). Descarga el RIDE (PDF).';
+
+/**
+ * Fecha de emision de una clave de acceso (sus 8 primeros digitos, ddmmaaaa)
+ * como "aaaammdd", comparable como texto.
+ * @param {string} claveAcceso - Clave de acceso de 49 digitos
+ * @returns {string} "aaaammdd", o '' si la clave no tiene esa forma
+ */
+function fechaDeClave(claveAcceso) {
+  const c = String(claveAcceso || '');
+  return /^\d{8}/.test(c) ? c.slice(4, 8) + c.slice(2, 4) + c.slice(0, 2) : '';
+}
+
 /**
  * Descarga el XML autorizado de un comprobante emitido via web service
  * (ambiente de produccion).
  * @param {string} claveAcceso - Clave de acceso de 49 digitos
  * @param {Object} docMetadata - Metadata para organizar/nombrar el archivo
- * @returns {Promise<{ok: boolean, definitivo?: boolean, error?: string}>}
+ * @returns {Promise<{ok: boolean, definitivo?: boolean, fueraDeRango?: boolean, error?: string}>}
  *   ok=true si se disparo la descarga; definitivo=true si el SRI respondio
- *   que el comprobante no esta autorizado (no tiene sentido reintentar)
+ *   que el comprobante no esta autorizado (no tiene sentido reintentar);
+ *   fueraDeRango=true si lo rechazo por antiguedad de la clave
  */
 async function descargarXmlEmitido(claveAcceso, docMetadata) {
   try {
     const resultado = await consultarXmlAutorizado(claveAcceso);
+    if (resultado.fueraDeRango) {
+      return { ok: false, definitivo: true, fueraDeRango: true, error: ERROR_XML_FUERA_DE_RANGO };
+    }
     if (resultado.noAutorizado) {
       return { ok: false, definitivo: true, error: `XML no disponible en el SRI (estado: ${resultado.estado})` };
     }
 
-    const url = xmlADataUrl(resultado.xml);
-    const meta = { ...docMetadata, rucUsuario: estadoDescarga.rucUsuario };
-
-    // La ruta organizada NO se pasa aqui como filename: nuestro propio
-    // listener de onDeterminingFilename la pisaria (un suggest con nombre
-    // anula el filename de downloads.download). La ruta se decide en el
-    // listener via pendingDataUrlMeta; este filename queda solo de respaldo.
-    pendingDataUrlMeta = { docMetadata: meta, tipoArchivo: 'xml' };
-    await chrome.downloads.download({
-      url,
-      filename: `${claveAcceso}.xml`,
-      conflictAction: 'uniquify'
-    });
+    await guardarXmlComoDescarga(resultado.xml, claveAcceso, docMetadata);
     return { ok: true };
   } catch (e) {
     pendingDataUrlMeta = null;
     return { ok: false, error: `Error descargando XML (${e.message})` };
+  }
+}
+
+/**
+ * Dispara la descarga de un XML que la extension tiene en memoria (el del WS
+ * o el armado desde el detalle del portal) como data URL.
+ * @param {string} xml - Contenido del XML
+ * @param {string} claveAcceso - Clave de acceso de 49 digitos
+ * @param {Object} docMetadata - Metadata para organizar/nombrar el archivo
+ * @returns {Promise<void>}
+ */
+async function guardarXmlComoDescarga(xml, claveAcceso, docMetadata) {
+  const meta = { ...docMetadata, rucUsuario: estadoDescarga.rucUsuario };
+
+  // La ruta organizada NO se pasa aqui como filename: nuestro propio
+  // listener de onDeterminingFilename la pisaria (un suggest con nombre
+  // anula el filename de downloads.download). La ruta se decide en el
+  // listener via pendingDataUrlMeta; este filename queda solo de respaldo.
+  pendingDataUrlMeta = { docMetadata: meta, tipoArchivo: 'xml' };
+  await chrome.downloads.download({
+    url: xmlADataUrl(xml),
+    filename: `${claveAcceso}.xml`,
+    conflictAction: 'uniquify'
+  });
+}
+
+// ===== Plan B del XML de emitidos: armarlo con el detalle del portal =====
+// Cuando el WS no entrega el XML (ver "fueraDeRango" en consultarXmlAutorizado)
+// queda el dialogo "Detalle del Comprobante" que el portal abre al pulsar la
+// clave de acceso de la fila. Solo esta hecho para comprobantes de retencion.
+// El resultado NO es el XML firmado: no lleva firma y el detalle no trae el
+// codigo de retencion de renta, el tipo de documento sustento ni la
+// informacion adicional. Lo dice un comentario y un campoAdicional del XML.
+
+// Codigo de retencion de IVA segun el porcentaje (tabla del SRI). Para renta
+// no hay forma de deducirlo: el mismo porcentaje sirve a varios codigos.
+const CODIGO_RETENCION_IVA = { '10.00': '9', '20.00': '10', '30.00': '1', '50.00': '11', '70.00': '2', '100.00': '3' };
+const CODIGO_IMPUESTO_RETENCION = { RENTA: '1', IVA: '2', ISD: '6' };
+
+/**
+ * Lee el detalle de una retencion emitida haciendo, con fetch, la misma
+ * peticion AJAX que dispara el click en la clave de acceso de su fila (sin
+ * abrir el dialogo, asi no se toca la pantalla).
+ * @param {number} tabId - Tab del SRI en la pantalla de emitidos
+ * @param {string} claveAcceso - Clave de acceso del comprobante
+ * @returns {Promise<{ok: true, campos: Object<string,string>, lineas: string[][]}|{ok: false, error: string}>}
+ *   campos: etiqueta del dialogo -> valor; lineas: celdas de cada impuesto
+ *   (Nro, Impuesto, Base, Porcentaje, Valor, Nro doc sustento, Fecha doc sustento)
+ */
+async function leerDetalleRetencionEmitida(tabId, claveAcceso) {
+  try {
+    const r = await chrome.scripting.executeScript({
+      target: { tabId: tabId },
+      func: async (clave, selectorTabla, timeoutMs) => {
+        const form = document.getElementById('frmPrincipal');
+        const fila = Array.from(document.querySelectorAll(selectorTabla + ' tr')).find(tr => tr.textContent.includes(clave));
+        if (!form || !fila) return { ok: false, error: 'la fila ya no esta en pantalla' };
+        // Link de la clave: PrimeFaces.ab({source, update:'form-detalle-comprobante-retencion:...'})
+        const link = Array.from(fila.querySelectorAll('a')).find(a => /update:'[^']*detalle-comprobante-retencion/.test(a.getAttribute('onclick') || ''));
+        if (!link) return { ok: false, error: 'la fila no tiene detalle de retencion' };
+        const panel = /update:'([^']+)'/.exec(link.getAttribute('onclick'))[1];
+
+        const p = new URLSearchParams([...new FormData(form)]);
+        p.append('javax.faces.partial.ajax', 'true');
+        p.append('javax.faces.source', link.id);
+        p.append('javax.faces.partial.execute', link.id);
+        p.append('javax.faces.partial.render', panel);
+        p.append(link.id, link.id);
+        const resp = await fetch(form.action || location.href, {
+          method: 'POST',
+          body: p,
+          credentials: 'include',
+          headers: { 'Faces-Request': 'partial/ajax' },
+          signal: AbortSignal.timeout(timeoutMs)
+        });
+        if (!resp.ok) return { ok: false, error: `status ${resp.status}` };
+
+        const parcial = new DOMParser().parseFromString(await resp.text(), 'text/xml');
+        const update = Array.from(parcial.querySelectorAll('update')).find(u => u.getAttribute('id') === panel);
+        if (!update) return { ok: false, error: 'el SRI no devolvio el detalle' };
+        // Mas impuestos de los que caben en una pagina del detalle: el
+        // paginador (RichFaces DataScroller) trae "digitals" con las paginas.
+        // No se arma un XML al que le faltarian lineas
+        if (!/"digitals":\{\s*\}/.test(update.textContent)) return { ok: false, error: 'el detalle tiene varias paginas de impuestos' };
+
+        const html = new DOMParser().parseFromString(update.textContent, 'text/html');
+        const limpio = (el) => el.textContent.replace(/\s+/g, ' ').trim();
+        const campos = {};
+        for (const tr of html.querySelectorAll('table.formulario tr')) {
+          if (tr.cells.length === 2) campos[limpio(tr.cells[0])] = limpio(tr.cells[1]);
+        }
+        const tabla = html.querySelector('[id$="tabla-impuestos-comprobante-retencion"]');
+        const lineas = tabla
+          ? Array.from(tabla.querySelectorAll('tbody tr')).map(tr => Array.from(tr.cells).map(limpio))
+            .filter(c => c.length === 7 && /^\d+$/.test(c[0]))   // fuera encabezado y paginador
+          : [];
+        return { ok: true, campos, lineas };
+      },
+      args: [claveAcceso, SRI_CONFIG.SELECTORES.TABLA_EMITIDOS, SRI_CONFIG.TIMEOUT_WS]
+    });
+    return r[0]?.result || { ok: false, error: 'sin respuesta de la pagina' };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+/**
+ * Arma el XML (comprobanteRetencion 1.0.0, sin firma) con lo que muestra el
+ * detalle del portal. Devuelve null si falta algo sin lo cual el XML no
+ * identificaria al comprobante (clave distinta, sin impuestos, sin sujeto).
+ * @param {Object<string,string>} campos - Etiqueta del dialogo -> valor
+ * @param {string[][]} lineas - Impuestos (ver leerDetalleRetencionEmitida)
+ * @param {string} claveAcceso - Clave esperada (la de la fila)
+ * @param {Date} [hoy] - Fecha que se anota como dia de la lectura
+ * @returns {string|null}
+ */
+function armarXmlRetencion(campos, lineas, claveAcceso, hoy = new Date()) {
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const tag = (nombre, valor) => `<${nombre}>${esc(valor)}</${nombre}>`;
+  const opcional = (nombre, valor) => (valor ? tag(nombre, valor) : '');
+  // "3000.0" -> "3000.00" sin pasar por float; lo que no sea un numero de
+  // hasta 2 decimales se deja tal cual
+  const dosDecimales = (s) => {
+    const m = /^(\d+)(?:\.(\d{1,2}))?$/.exec(s);
+    return m ? `${m[1]}.${(m[2] || '').padEnd(2, '0')}` : s;
+  };
+  // "2023-01-04 00:00:00.0" -> "04/01/2023"
+  const fechaSustento = (s) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : s;
+  };
+
+  if (campos['Clave de acceso'] !== claveAcceso) return null;
+  if (!lineas.length || !campos['Id de Sujeto Retenido'] || !campos['Fecha Emisión']) return null;
+
+  const impuestos = lineas.map(([, impuesto, base, porcentaje, valor, numSustento, fechaSust]) => {
+    const pct = dosDecimales(porcentaje);
+    const nombre = impuesto.toUpperCase();
+    return '<impuesto>' +
+      tag('codigo', CODIGO_IMPUESTO_RETENCION[nombre] || '') +
+      // Lo que el detalle no trae se OMITE (no va vacio): codigoRetencion de
+      // renta y codDocSustento. El XSD los exige, asi que quien valide el
+      // XML vera que faltan, que es justo lo que pasa
+      opcional('codigoRetencion', nombre === 'IVA' ? CODIGO_RETENCION_IVA[pct] : '') +
+      tag('baseImponible', dosDecimales(base)) +
+      tag('porcentajeRetener', pct) +
+      tag('valorRetenido', dosDecimales(valor)) +
+      opcional('numDocSustento', numSustento) +
+      opcional('fechaEmisionDocSustento', fechaSustento(fechaSust)) +
+      '</impuesto>';
+  }).join('');
+
+  const leido = `${String(hoy.getDate()).padStart(2, '0')}/${String(hoy.getMonth() + 1).padStart(2, '0')}/${hoy.getFullYear()}`;
+  const origen = `XML armado el ${leido} con el detalle del portal SRI en Linea. No es el XML firmado: sin codigo de retencion de renta, tipo de documento sustento ni informacion adicional.`;
+
+  return '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    `<!-- ${origen} -->\n` +
+    '<comprobanteRetencion id="comprobante" version="1.0.0">' +
+    '<infoTributaria>' +
+    tag('ambiente', campos['Ambiente'] || '') +
+    tag('tipoEmision', campos['Tipo de emisión'] || '') +
+    tag('razonSocial', campos['Razón Social'] || '') +
+    opcional('nombreComercial', campos['Nombre Comercial']) +
+    tag('ruc', campos['Número RUC'] || '') +
+    tag('claveAcceso', claveAcceso) +
+    tag('codDoc', '07') +
+    tag('estab', campos['Establecimiento'] || '') +
+    tag('ptoEmi', campos['Punto de emisión'] || '') +
+    tag('secuencial', campos['Secuencial'] || '') +
+    tag('dirMatriz', campos['Dirección matriz'] || '') +
+    opcional('agenteRetencion', campos['Agente Retención Nro. Resolución']) +
+    (campos['Contribuyente Régimen Rimpe'] === 'SI' ? tag('contribuyenteRimpe', 'CONTRIBUYENTE RÉGIMEN RIMPE') : '') +
+    '</infoTributaria>' +
+    '<infoCompRetencion>' +
+    tag('fechaEmision', campos['Fecha Emisión']) +
+    opcional('dirEstablecimiento', campos['Dirección de Establecimiento']) +
+    opcional('contribuyenteEspecial', campos['Contribuyente Especial']) +
+    opcional('obligadoContabilidad', campos['Obligado Contabilidad']) +
+    tag('tipoIdentificacionSujetoRetenido', campos['Tipo de Id de Sujeto Retenido'] || '') +
+    tag('razonSocialSujetoRetenido', campos['Razón Social de Sujeto Retenido'] || '') +
+    tag('identificacionSujetoRetenido', campos['Id de Sujeto Retenido']) +
+    tag('periodoFiscal', campos['Ejercicio Fiscal'] || '') +
+    '</infoCompRetencion>' +
+    `<impuestos>${impuestos}</impuestos>` +
+    `<infoAdicional><campoAdicional nombre="origen">${esc(origen)}</campoAdicional></infoAdicional>` +
+    '</comprobanteRetencion>\n';
+}
+
+/**
+ * Plan B del XML de un emitido: lo arma con el detalle del portal y lo
+ * descarga. Solo comprobantes de retencion (codDoc 07 en la clave).
+ * @param {number} tabId - Tab del SRI en la pantalla de emitidos
+ * @param {string} claveAcceso - Clave de acceso de 49 digitos
+ * @param {Object} docMetadata - Metadata para organizar/nombrar el archivo
+ * @returns {Promise<{ok: boolean, definitivo?: boolean, error?: string}>}
+ */
+async function descargarXmlArmadoDelDetalle(tabId, claveAcceso, docMetadata) {
+  // definitivo: reintentar no cambia nada (no asi un status de error del SRI)
+  if (String(claveAcceso).slice(8, 10) !== '07') return { ok: false, definitivo: true, error: 'solo se arma el XML de retenciones' };
+  const detalle = await leerDetalleRetencionEmitida(tabId, claveAcceso);
+  if (!detalle.ok) return { ...detalle, definitivo: /varias paginas|no tiene detalle/.test(detalle.error || '') };
+  const xml = armarXmlRetencion(detalle.campos, detalle.lineas, claveAcceso);
+  if (!xml) return { ok: false, definitivo: true, error: 'el detalle del portal vino incompleto' };
+  try {
+    await guardarXmlComoDescarga(xml, claveAcceso, docMetadata);
+    return { ok: true };
+  } catch (e) {
+    pendingDataUrlMeta = null;
+    return { ok: false, error: e.message };
   }
 }
 
@@ -1329,6 +1552,12 @@ async function procesarDocumento(tabId, doc, tipoDescarga, pagina, origen = 'rec
   let errorMsg = null;
   // Formatos que solo se lograron por el metodo alternativo (fetch) en recibidos
   const alternativos = [];
+  // Emitidos: el WS rechazo el XML por antiguedad y solo se bajo el RIDE
+  let xmlNoDisponible = false;
+  // Emitidos: el XML no vino del WS, se armo con el detalle del portal
+  let xmlArmado = false;
+  // Emitidos: el XML no existe para la extension (ni WS ni detalle)
+  let xmlDefinitivo = false;
 
   try {
     // Metadata del documento para organizar archivos
@@ -1347,9 +1576,44 @@ async function procesarDocumento(tabId, doc, tipoDescarga, pagina, origen = 'rec
     // se obtiene el XML autorizado del web service con la clave de acceso.
     if (intentaXml) {
       if (esEmitidos) {
-        const r = await descargarXmlEmitidoConReintento(doc.claveAcceso, docMeta);
-        exitoXml = r.ok;
-        if (!r.ok) errorMsg = r.error || 'Error descargando XML';
+        // Si en esta sesion el WS ya rechazo por antiguedad una clave de esa
+        // fecha o posterior, las mas antiguas tambien: no se vuelve a consultar
+        const fechaClave = fechaDeClave(doc.claveAcceso);
+        const yaRechazada = fechaClave && estadoDescarga.xmlFueraDeRangoHasta && fechaClave <= estadoDescarga.xmlFueraDeRangoHasta;
+        const r = yaRechazada
+          ? { ok: false, definitivo: true, fueraDeRango: true, error: ERROR_XML_FUERA_DE_RANGO }
+          : await descargarXmlEmitidoConReintento(doc.claveAcceso, docMeta);
+        if (r.fueraDeRango && fechaClave && fechaClave > (estadoDescarga.xmlFueraDeRangoHasta || '')) {
+          estadoDescarga.xmlFueraDeRangoHasta = fechaClave;
+        }
+        // Plan B: el WS no entrego el XML (por antiguedad, porque no contesto
+        // o porque no lo encontro) -> armarlo con el detalle del portal
+        const armado = (r.ok || estadoDescarga.detenido)
+          ? { ok: false }
+          : await descargarXmlArmadoDelDetalle(tabId, doc.claveAcceso, docMeta);
+        // Ni el WS ni el detalle lo van a dar por mas que se reintente
+        if (!r.ok && !armado.ok && r.definitivo && armado.definitivo) xmlDefinitivo = true;
+        if (r.ok) {
+          exitoXml = true;
+        } else if (armado.ok) {
+          exitoXml = true;
+          xmlArmado = true;
+          estadoDescarga.xmlArmados++;
+        } else if (r.fueraDeRango) {
+          estadoDescarga.xmlFueraDeRango++;
+          // Con "Ambos" el RIDE si se puede bajar: el documento no cuenta como
+          // fallido por un XML que el SRI ya no entrega (queda la nota). Con
+          // solo XML no se descargo nada: es un fallido con su explicacion
+          if (intentaPdf) {
+            xmlNoDisponible = true;
+          } else {
+            exitoXml = false;
+            errorMsg = r.error;
+          }
+        } else {
+          exitoXml = false;
+          errorMsg = r.error || 'Error descargando XML';
+        }
       } else {
         // Recibidos: prima el metodo normal; fetch solo como respaldo
         const r = await descargarRecibidoConRespaldo(tabId, doc.linkXmlId, docMeta, 'xml');
@@ -1408,10 +1672,16 @@ async function procesarDocumento(tabId, doc, tipoDescarga, pagina, origen = 'rec
     importeTotal: doc.importeTotal || '',
     pagina: pagina,
     exito: exito,
+    // Fallo que el repaso automatico no vuelve a intentar (ver repasarFallidos)
+    definitivo: !exito && (nadaQueIntentar || (xmlDefinitivo && exitoPdf !== false)),
     exitoXml: exitoXml,
     exitoPdf: exitoPdf,
     error: errorMsg,
-    nota: alternativos.length > 0 ? `${alternativos.join(' y ')} por metodo alternativo (fetch)` : null,
+    nota: xmlArmado
+      ? 'XML armado con el detalle del portal (no es el firmado; sin codigo de retencion de renta ni tipo de documento sustento)'
+      : xmlNoDisponible
+        ? 'Solo RIDE (PDF): el SRI ya no entrega el XML de este comprobante por su antiguedad'
+        : (alternativos.length > 0 ? `${alternativos.join(' y ')} por metodo alternativo (fetch)` : null),
     fechaDescarga: new Date().toISOString()
   });
 
@@ -1537,6 +1807,12 @@ function crearEstadoSesion(tabId, tipoDescarga, origen, extra = {}) {
     viaAlternativa: 0,
     filtroDesde: null,   // Date: "solo desde el dia" (recibidos); null = sin filtro
     fueraDeRango: 0,     // documentos saltados por filtroDesde
+    repasando: 0,                // > 0 mientras corre el repaso automatico de fallidos
+    repasados: 0,                // fallidos que el repaso volvio a intentar
+    recuperados: 0,              // de esos, los que se descargaron
+    xmlArmados: 0,               // emitidos cuyo XML se armo con el detalle del portal
+    xmlFueraDeRango: 0,          // emitidos sin XML: el WS lo rechazo por antiguedad y no se pudo armar
+    xmlFueraDeRangoHasta: null,  // "aaaammdd" de la clave mas reciente rechazada asi
     ...extra
   };
 }
@@ -1569,14 +1845,135 @@ async function prepararSesion(usarHistorial) {
   }
 }
 
+// codDoc de la clave de acceso (posiciones 9-10) -> value del select de tipo
+// de comprobante del formulario de emitidos
+const TIPO_EMITIDOS_POR_CODDOC = { '01': '1', '03': '2', '04': '3', '05': '4', '06': '5', '07': '6' };
+
+/**
+ * Repaso de una consulta ya en pantalla: recorre las paginas desde la 1 hasta
+ * la ultima que tuvo fallidos y vuelve a procesar SOLO esos documentos. El
+ * registro fallido se quita del buffer (y de los contadores) antes de
+ * reprocesar, para que el historial quede con un solo registro por documento.
+ * @param {number} tabId - Tab del SRI
+ * @param {Object[]} docs - Registros fallidos del buffer (con claveAcceso y pagina)
+ * @returns {Promise<boolean>} false si hay que abandonar el repaso
+ */
+async function repasarPaginas(tabId, docs) {
+  const origen = estadoDescarga.origen;
+  const pendientes = new Map(docs.map(d => [d.claveAcceso, d]));
+  const ultima = Math.max(...docs.map(d => d.pagina || 1));
+
+  if (!(await irAPagina(tabId, 1, origen))) return false;
+  for (let pag = 1; pag <= ultima; pag++) {
+    if (estadoDescarga.detenido) return false;
+    const datos = await obtenerDatosPagina(tabId, origen);
+    if (datos.error || datos.paginacion.actual !== pag) return false;
+    estadoDescarga.paginaActual = pag;
+
+    for (const doc of datos.documentos) {
+      const registro = pendientes.get(doc.claveAcceso);
+      if (!registro) continue;
+      if (estadoDescarga.detenido) return false;
+
+      const i = bufferSesion.documentos.indexOf(registro);
+      if (i >= 0) bufferSesion.documentos.splice(i, 1);
+      estadoDescarga.fallidos--;
+      estadoDescarga.documentoActual--;
+      const exitososAntes = estadoDescarga.exitosos;
+      await procesarDocumento(tabId, doc, estadoDescarga.tipoDescarga, pag, origen);
+      estadoDescarga.repasados++;
+      if (estadoDescarga.exitosos > exitososAntes) estadoDescarga.recuperados++;
+      pendientes.delete(doc.claveAcceso);
+    }
+
+    if (pendientes.size === 0) break;
+    if (pag < ultima && !(await irAPagina(tabId, pag + 1, origen))) return false;
+  }
+  return true;
+}
+
+/**
+ * Repaso automatico al cerrar la sesion: vuelve a intentar, una sola vez,
+ * SOLO los documentos que fallaron (no los fallos definitivos, que no cambian
+ * al reintentar). Cubre los tropiezos pasajeros del SRI que los reintentos
+ * inmediatos de cada descarga no alcanzan a salvar.
+ * - Recibidos, emitidos por dia y seleccionados: la consulta sigue en
+ *   pantalla; se recorren sus paginas (repasarPaginas).
+ * - Emitidos por mes o rango: los fallidos estan repartidos en varios dias (y
+ *   tipos): se vuelve a consultar cada dia que tuvo fallidos.
+ * No se hace si la sesion se detuvo o termino con error (sesion caida, vista
+ * JSF rota...): ahi reintentar solo sumaria fallos. Nunca lanza.
+ * @returns {Promise<void>}
+ */
+async function repasarFallidos() {
+  const e = estadoDescarga;
+  if (e.detenido || e.error) return;
+  const fallidos = bufferSesion.documentos.filter(d => !d.exito && !d.definitivo);
+  if (fallidos.length === 0) return;
+
+  try {
+    e.repasando = fallidos.length;
+    notificarProgreso();
+    // Respiro antes de volver a pedirle al SRI lo que acaba de fallar
+    await delay(SRI_CONFIG.DELAY_PAGINA);
+
+    const esRango = e.origen === 'emitidos' && e.totalDias !== undefined;
+    const grupos = new Map();
+    for (const d of fallidos) {
+      const k = esRango ? `${String(d.claveAcceso).slice(8, 10)}|${d.fechaEmision}` : '';
+      if (!grupos.has(k)) grupos.set(k, []);
+      grupos.get(k).push(d);
+    }
+
+    for (const [k, docs] of grupos) {
+      if (e.detenido) break;
+      if (esRango) {
+        const [codDoc, fecha] = k.split('|');
+        // Con "todos los tipos" el select quedo en el ultimo tipo recorrido
+        if (e.totalTipos > 1) {
+          const cambio = await setearTipoComprobanteEmitidos(e.tabId, TIPO_EMITIDOS_POR_CODDOC[codDoc] || '');
+          if (cambio === 'sin-select') break;
+          if (cambio === 'sin-opcion') continue;
+          if (cambio === 'cambiado') await delay(800);
+        }
+        if (!(await asegurarPrimeraPaginaEmitidos(e.tabId))) break;
+        if (!(await setearFechaYConsultar(e.tabId, fecha))) break;
+        const { resultado } = await esperarResultadosEmitidos(e.tabId);
+        if (resultado === 'error') break;      // vista JSF rota: nada mas que hacer
+        if (resultado !== 'datos') continue;
+      }
+      if (!(await repasarPaginas(e.tabId, docs))) break;
+    }
+  } catch (err) {
+    // El repaso es un extra: si algo falla, los fallidos quedan como estaban
+  }
+  e.repasando = 0;
+}
+
 /**
  * Cierre comun de una sesion: guarda el buffer, arma los avisos finales,
  * limpia estado temporal y notifica (popup, badge y notificacion de Chrome).
  * @returns {Promise<void>}
  */
 async function finalizarSesion() {
+  await repasarFallidos();
+  if (estadoDescarga.repasados > 0) {
+    agregarAviso(`Repaso automatico: se reintentaron ${estadoDescarga.repasados} comprobante(s) fallidos y se descargaron ${estadoDescarga.recuperados}.`);
+  }
+  if (estadoDescarga.fallidos > 0) {
+    agregarAviso(`ATENCION: ${estadoDescarga.fallidos} comprobante(s) NO se descargaron. El motivo de cada uno esta en Historial > Fallidos; "Reintentar descarga" vuelve a bajar solo los que faltan.`);
+  }
+
   if (estadoDescarga.viaAlternativa > 0) {
     agregarAviso(`${estadoDescarga.viaAlternativa} archivo(s) no respondieron al metodo normal y se descargaron por el metodo alternativo (fetch). Verifica que se abran correctamente.`);
+  }
+
+  if (estadoDescarga.xmlArmados > 0) {
+    agregarAviso(`${estadoDescarga.xmlArmados} XML de retenciones emitidas se armaron con el detalle del portal porque el web service del SRI no los entrego. No son el XML firmado: no traen el codigo de retencion de renta ni el tipo de documento sustento.`);
+  }
+  if (estadoDescarga.xmlFueraDeRango > 0) {
+    const soloXml = estadoDescarga.tipoDescarga === 'xml';
+    agregarAviso(`${estadoDescarga.xmlFueraDeRango} comprobante(s) emitido(s) sin XML: el web service del SRI solo entrega los de los ultimos meses y rechaza los anteriores. ${soloXml ? 'Vuelve a descargarlos eligiendo PDF para obtener el RIDE.' : 'De esos se descargo solo el RIDE (PDF).'}`);
   }
 
   await guardarBufferAlStorage(true);

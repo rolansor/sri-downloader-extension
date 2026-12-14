@@ -8,7 +8,13 @@ tanto comprobantes **recibidos** como **emitidos**.
 ### Comprobantes emitidos
 - **PDF + XML**: El RIDE se descarga con una peticion directa a la pagina (el envio
   del formulario del SRI responde 503 en emitidos); el XML (que el SRI no ofrece
-  como link) se obtiene del web service publico de autorizacion usando la clave de acceso
+  como link) se obtiene del web service publico de autorizacion usando la clave de acceso.
+  Ese web service solo entrega comprobantes recientes (el mes en curso y los dos
+  anteriores, verificado 2026-12). Cuando no entrega el XML de una retencion, la
+  extension lo arma con el detalle que muestra el portal al pulsar la clave de acceso:
+  no es el XML firmado y le faltan el codigo de retencion de renta y el tipo de
+  documento sustento (lo avisa al terminar y queda anotado dentro del XML). De los
+  demas tipos de comprobante antiguos solo se puede bajar el RIDE
 - **Descarga por dia, mes completo o desde una fecha**: El formulario del SRI consulta un solo dia;
   en modo mes (o "Desde fecha", con un rango desde/hasta que puede cruzar meses) la
   extension itera dia por dia automaticamente (hasta un dia antes del actual), saltando los dias sin comprobantes. Antes de cada consulta vuelve a

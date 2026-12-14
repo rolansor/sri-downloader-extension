@@ -5,7 +5,7 @@ Extension de Chrome (Manifest V3) para descargar documentos XML/PDF del SRI Ecua
 tanto comprobantes RECIBIDOS como EMITIDOS. Organiza archivos en carpetas
 configurables, ofrece accesos directos al portal SRI e incluye un asistente
 para la devolucion de IVA (adultos mayores / personas con discapacidad).
-Version: 1.8.0 | Dominio: `srienlinea.sri.gob.ec` (+ WS `cel.sri.gob.ec`)
+Version: 1.9.0 | Dominio: `srienlinea.sri.gob.ec` (+ WS `cel.sri.gob.ec`)
 
 ## Estructura de archivos
 ```
@@ -529,6 +529,47 @@ document.getElementById(linkId).click();
   de reintento (`ejecutarConReintento`, `descargarXmlEmitidoConReintento`)
   cortan si `estadoDescarga.detenido`
 
+### El XML de emitidos antiguos salia como fallido "estado: RECHAZADA"
+- **Causa** (verificada en vivo 2026-12-14 con una retencion de 01/2023 y claves
+  de prueba por fecha): el WS `AutorizacionComprobantesOffline` solo valida
+  claves recientes. Ese dia aceptaba desde el 01/10/2026 (mes en curso y los dos
+  anteriores); para cualquier clave anterior responde `RECHAZADA`, identificador
+  80, "la fecha de emision esta fuera del rango permitido", exista o no el
+  comprobante. El WS sin "Offline" ya no responde y el portal de emitidos no
+  tiene XML (ni en la fila ni en el dialogo de detalle): de esos comprobantes
+  solo se puede bajar el RIDE, que si funciona por fetch.
+- **Solucion**: `consultarXmlAutorizado` devuelve `fueraDeRango` (por el texto
+  de la respuesta, no por una fecha fija: la ventana la decide el SRI) y
+  `estadoDescarga.xmlFueraDeRangoHasta` evita repetir la consulta al WS para
+  claves de esa fecha o anteriores en la misma sesion.
+- **PENDIENTE (v1.9.0)**: probar todo esto dentro de Chrome (solo se probo con
+  simulacion y con lecturas en vivo del portal) y decidir que se hace con la
+  construccion del XML de emitidos (se queda asi, se completa o se quita).
+- **Plan B (decision de Andres, 2026-12-14)**: si el WS no entrega el XML
+  (por antiguedad, porque no contesto o porque no lo encontro),
+  `descargarXmlArmadoDelDetalle` lo arma con el dialogo "Detalle del
+  Comprobante" (el que abre el click en la clave de acceso de la fila).
+  SOLO retenciones (codDoc 07 en la clave). `leerDetalleRetencionEmitida` no
+  abre el dialogo: hace con fetch el mismo POST AJAX del link
+  (`javax.faces.source` = id del link, `partial.render` = el `update` de su
+  onclick) y parsea el `<update>` de la respuesta parcial. `armarXmlRetencion`
+  genera un `comprobanteRetencion` 1.0.0 SIN firma. El detalle NO trae el
+  codigo de retencion de renta, el tipo de documento sustento ni la
+  informacion adicional: esas etiquetas se omiten (el de IVA si se deduce del
+  porcentaje, `CODIGO_RETENCION_IVA`), asi que el XML no valida contra el XSD.
+  El origen queda dicho en un comentario y en un `campoAdicional nombre="origen"`,
+  en la `nota` del historial y en un aviso al terminar (`xmlArmados`).
+  Verificado en vivo con las 13 retenciones de GERGY de 01, 02, 08 y 09/2023
+  (lectura del detalle) y con sri_xml_bot (parsea el XML armado).
+- No se arma si el detalle trae varias paginas de impuestos (DataScroller de
+  RichFaces con `"digitals"` no vacio: no se vio ningun caso para implementar
+  el paginado) ni si la clave del detalle no es la de la fila.
+- Sin plan B (otros tipos de comprobante, o detalle no legible): con "Ambos"
+  baja el RIDE y el documento cuenta como exitoso con `nota` (exitoXml queda
+  null, asi que el dedup de "Ambos" lo volvera a bajar: conservador a
+  proposito); con solo XML es un fallido con `ERROR_XML_FUERA_DE_RANGO`.
+  `finalizarSesion` avisa la cantidad (`xmlFueraDeRango`).
+
 ### Estimado de documentos erroneo si se iniciaba desde la ultima pagina
 - **Causa**: "docs por pagina" se media en la pagina actual, que puede estar
   incompleta si el usuario estaba parado en la ultima
@@ -592,8 +633,26 @@ document.getElementById(linkId).click();
 ### Avisos de sesion
 - `estadoDescarga.avisos` (array de textos) no aborta la descarga: el popup los
   muestra en amarillo y persistentes, y van en la notificacion final. Usos:
-  archivos de recibidos bajados por el metodo alternativo (fetch) e historial
-  que no se pudo guardar.
+  archivos de recibidos bajados por el metodo alternativo (fetch), emitidos
+  cuyo XML el WS ya no entrega por antiguedad e historial que no se pudo guardar.
+
+### Repaso automatico de fallidos (2026-12-14, probado solo con simulacion)
+- `finalizarSesion` llama primero a `repasarFallidos`: una sola pasada extra
+  sobre SOLO los documentos fallidos de la sesion. Recibidos, emitidos por dia
+  y seleccionados: recorre las paginas de la consulta en pantalla desde la 1
+  hasta la ultima con fallidos (`repasarPaginas`; `irAPagina` solo sabe ir a
+  la 1 o a la siguiente). Emitidos por mes/rango: vuelve a consultar cada
+  (tipo, dia) que tuvo fallidos (`TIPO_EMITIDOS_POR_CODDOC` saca el tipo de la clave).
+- Antes de reprocesar quita el registro fallido del buffer y descuenta los
+  contadores: el historial queda con un registro por documento.
+- No repasa los fallos con `definitivo: true` en el registro (sin enlace para
+  el formato pedido; XML que ni el WS ni el detalle van a dar) ni si la
+  sesion se detuvo o termino con `error`.
+- Avisos al terminar: cuantos se reintentaron/recuperaron y, si quedan,
+  "ATENCION: N comprobante(s) NO se descargaron". El popup muestra "Repaso de
+  N fallido(s)" en el progreso (`estado.repasando`).
+- El boton "Reintentar descarga" del Historial no cambio: relanza la descarga
+  y el dedup omite lo ya bajado.
 
 ### Service worker reiniciado a mitad de descarga
 - `prepararSesion` deja la marca `sesionEnCurso` en `chrome.storage.session` y
